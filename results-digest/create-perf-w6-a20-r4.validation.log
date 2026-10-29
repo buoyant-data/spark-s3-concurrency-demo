@@ -1,0 +1,52 @@
+================ VALIDATION ================
+[PASS] READABLE: scan ok, 1170 rows
+[FAIL] ROW COUNT: table=1170 expected=1200 (from 120 successful appends x 10 rows)
+[FAIL] COMPLETENESS: missing_appends=3 wrong_row_counts=0 unexpected_appends=0 missing_sample=[(2, 0), (2, 4), (5, 5)]
+[PASS] NO DUPLICATES: rows=1170 distinct=1170
+[FAIL] LOG INTEGRITY: commit_versions=118 expected_commits=121 max_version=117 gaps=[] dupes=0 tmp_leftovers=2
+SUMMARY {
+  "table": "s3a://delta-concurrency-demo/events",
+  "verdict": "FAIL",
+  "checks": [
+    {
+      "name": "READABLE",
+      "ok": true,
+      "detail": "scan ok, 1170 rows"
+    },
+    {
+      "name": "ROW COUNT",
+      "ok": false,
+      "detail": "table=1170 expected=1200 (from 120 successful appends x 10 rows)"
+    },
+    {
+      "name": "COMPLETENESS",
+      "ok": false,
+      "detail": "missing_appends=3 wrong_row_counts=0 unexpected_appends=0 missing_sample=[(2, 0), (2, 4), (5, 5)]"
+    },
+    {
+      "name": "NO DUPLICATES",
+      "ok": true,
+      "detail": "rows=1170 distinct=1170"
+    },
+    {
+      "name": "LOG INTEGRITY",
+      "ok": false,
+      "detail": "commit_versions=118 expected_commits=121 max_version=117 gaps=[] dupes=0 tmp_leftovers=2"
+    }
+  ],
+  "appends_ok": 120,
+  "appends_failed": 0,
+  "failure_exception_histogram": {},
+  "commit_versions": 118,
+  "expected_commits": 121,
+  "gaps": [],
+  "failed_appends": 0
+}
+26/10/29 12:43:51 INFO SparkContext: SparkContext is stopping with exitCode 0 from stop at DirectMethodHandleAccessor.java:103.
+26/10/29 12:43:51 INFO SparkUI: Stopped Spark web UI at http://192.168.2.12:4040
+26/10/29 12:43:51 INFO MapOutputTrackerMasterEndpoint: MapOutputTrackerMasterEndpoint stopped!
+26/10/29 12:43:51 INFO MemoryStore: MemoryStore cleared
+26/10/29 12:43:51 INFO BlockManager: BlockManager stopped
+26/10/29 12:43:51 INFO BlockManagerMaster: BlockManagerMaster stopped
+26/10/29 12:43:51 INFO OutputCommitCoordinator$OutputCommitCoordinatorEndpoint: OutputCommitCoordinator stopped!
+26/10/29 12:43:51 INFO SparkContext: Successfully stopped SparkContext (Uptime: 28494 ms)

@@ -13,6 +13,15 @@ default `S3SingleDriverLogStore` commits via temp-file + `rename()`, and S3A's
 conditional create (HADOOP-19256) does **not** protect the rename path. Details
 below.
 
+**Follow-up experiment (this branch): does adding
+`fs.s3a.create.performance=true` change the outcome? No.** With both
+`fs.s3a.create.conditional.enabled=true` (explicit) and
+`fs.s3a.create.performance=true` set, 2 of 4 runs still silently lost
+acknowledged appends (4 and 3 appends respectively), with the identical
+failure signature. Neither property touches the rename path, so the race is
+unchanged. A "no effect" result confirms the safe options remain the
+DynamoDB LogStore, PR #7827's `S3LogStore`, or catalog-coordinated commits.
+
 ## Dependency matrix (pinned and verified at runtime)
 
 | Component | Version | Why |
@@ -28,8 +37,15 @@ Runtime environment report (from `results/*/environment.txt`):
 
 ```
 spark 4.2.0 | scala 2.13.18 | java 21 | hadoop 3.5.0
-fs.s3a.create.conditional.enabled = true (default)
 spark.delta.logStore.s3.impl = io.delta.storage.S3SingleDriverLogStore (default)
+
+# experiment runs (create-perf-*, this branch's default):
+fs.s3a.create.conditional.enabled = true   (explicit)
+fs.s3a.create.performance = true           (explicit)
+
+# baseline/control runs (default-*, conditional-off-*, props-off-*):
+fs.s3a.create.conditional.enabled = true (default)
+fs.s3a.create.performance = false (default)
 ```
 
 ## What the experiment does
@@ -49,27 +65,55 @@ spark.delta.logStore.s3.impl = io.delta.storage.S3SingleDriverLogStore (default)
 ## Results
 
 Runs: 6 writers x 20 appends x 10 rows (120 acknowledged appends = 1200 rows
-expected per run). See `results/<label>/summary.txt` and the machine-readable
-event stream in `results/<label>/writer-*.log`.
+expected per run). See `results-digest/<label>.summary.txt` (copied from
+`results/<label>/summary.txt`) and the machine-readable event stream in
+`results/<label>/writer-*.log`.
+
+### Baseline: default config (recorded first, before this branch's changes)
 
 | Run | Config | Verdict | Silently lost appends | Commit files (expected 121) |
 |---|---|---|---|---|
-| default-w6-a20 | default (conditional create ON) | FAIL | 1 | 120 |
+| default-w6-a20 | default (conditional create ON by default) | FAIL | 1 | 120 |
 | conditional-off-w6-a20 | `fs.s3a.create.conditional.enabled=false` | FAIL | 1 | 120 |
 | default-w6-a20-r2 | default | FAIL | 3 | 118 |
 | default-w6-a20-r3 | default | PASS | 0 | 121 |
 
-Key properties of the failure:
+### Experiment: both S3A create properties ON
 
-- **Silent.** Across all runs: 480 appends reported success to their writers,
-  0 exceptions, 0 failed transactions — yet 5 of those appends' rows were
-  permanently missing from the table.
-- **Timing-dependent.** r3 passed cleanly; the race needs two drivers
-  committing the same version within a narrow window. A passing test run
-  proves nothing.
-- **Independent of the conditional-create flag.** The control run with
-  `fs.s3a.create.conditional.enabled=false` failed identically, because the
-  flag never touches the commit path (rename).
+Config: `fs.s3a.create.conditional.enabled=true` (explicit) +
+`fs.s3a.create.performance=true`, applied in `scripts/spark_common.py`
+(this branch's default; `DEMO_S3A_CREATE_PROPS=0` disables both).
+
+| Run | Config | Verdict | Silently lost appends | Commit files (expected 121) |
+|---|---|---|---|---|
+| create-perf-w6-a20 | both properties ON | FAIL | 4 | 117 |
+| create-perf-w6-a20-r2 | both properties ON | PASS | 0 | 121 |
+| create-perf-w6-a20-r3 | both properties ON | PASS | 0 | 121 |
+| create-perf-w6-a20-r4 | both properties ON | FAIL | 3 | 118 |
+| props-off-w6-a20 | control, both properties OFF (baseline config) | PASS | 0 | 121 |
+
+**Comparison: the properties had no effect.** 2 of 4 experiment runs silently
+lost acknowledged appends (4 and 3), vs 3 of 4 baseline runs (1, 1, 3). The
+failure signature is identical in every detail (see below). The one props-off
+control passed — the race is timing-dependent, so a passing run proves
+nothing; baseline run r3 also passed.
+
+### Key properties of the failure (identical across all failing runs, both configs)
+
+- **Silent.** Every failing run: 120 appends reported success to their
+  writers, 0 exceptions, 0 failed transactions — yet 1–4 of those appends'
+  rows were permanently missing from the table.
+- **Timing-dependent.** Clean passes occur in both configurations; the race
+  needs two drivers committing the same version within a narrow window. A
+  passing test run proves nothing.
+- **Independent of both S3A create properties.** The conditional-create
+  control (baseline) failed identically, and the create-performance
+  experiment runs failed identically, because **neither flag touches the
+  commit path (rename)**. This directly answers the follow-up question about
+  `fs.s3a.create.conditional.enabled`: it still never touches the commit
+  path, and adding `fs.s3a.create.performance=true` does not change that —
+  the losing drivers' `tmp_leftovers` (4 and 2 in the failing experiment
+  runs) prove commits still go through temp-file + rename.
 
 Root cause, reconstructed from driver logs and object eTags on run
 `default-w6-a20`: **two drivers committed the same version 10**. Writer 3's
@@ -98,18 +142,33 @@ its destination existence check is not atomic with the copy. Two drivers that
 both pass step 1 before either renames will both rename "successfully", and the
 second copy silently overwrites the first driver's commit file.
 
+`fs.s3a.create.performance=true` does not change this either. It only removes
+the overwrite `exists()` pre-check on `create()` calls, relying on conditional
+create to make the write itself the check. The Delta commit never calls
+`create()` on the final `_delta_log/<version>.json` — it writes a temp file
+and renames — so there is no `create()` race window on the commit path for
+the property to close. The experiment runs above confirm this empirically:
+same silent overwrites, same temp-file leftovers, with the property on.
+
 Evidence that the conditional path itself is fine: the per-commit **checksum**
 file writer (`ChecksumFileManager`) uses `create(overwrite=false)`, and its
-collision *was* caught (`FileAlreadyExistsException: Rename destination ...
-.10.crc already exists` — a WARN, checksums are optional). The commit JSON gets
-no such protection because it goes through rename.
+collision *was* caught in every config — e.g. `FileAlreadyExistsException:
+Rename destination ...00000000000000000008.crc already exists` in
+`create-perf-w6-a20` (8 occurrences) and `....10.crc` in `default-w6-a20` —
+a WARN, checksums are optional. The commit JSON gets no such protection
+because it goes through rename.
 
 ### What this means for the blog post
 
 The post's claim that "for clusters running Spark 4.2, multi-cluster writes to
 S3 are safe **by default** — no DynamoDB table, no extra coordination service"
 is **not correct** for Delta Lake 4.4.1. The default S3 LogStore still commits
-through an unprotected rename. The safe options remain:
+through an unprotected rename. The follow-up experiment closes the remaining
+loophole: tuning the S3A `create()` path
+(`fs.s3a.create.conditional.enabled=true` +
+`fs.s3a.create.performance=true`) **does not help** — 2 of 4 runs still
+silently lost acknowledged appends, because the commit path never calls
+`create()` on the final version file. The safe options remain:
 
 - the DynamoDB LogStore (`S3DynamoDBLogStore`), or
 - the opt-in native `io.delta.storage.S3LogStore` from
@@ -137,12 +196,20 @@ Until then, Spark 4.2 + hadoop-aws 3.5.0 conditional writes are necessary but
 make up        # start LocalStack, create bucket
 make probe     # REQUIRED: verify conditional-write enforcement
 make warm      # resolve maven deps once, smoke-test the pipeline (1 writer)
-make test      # 6 writers x 20 appends x 10 rows, default config
-make test-conditional-off   # control run with fs.s3a.create.conditional.enabled=false
+make test      # 6 writers x 20 appends x 10 rows, both S3A create properties ON
+make test-props-off         # control: both properties OFF (baseline config)
+make test-conditional-off   # control: baseline + fs.s3a.create.conditional.enabled=false
 make down      # tear down
 ```
 
-`make test-all` runs probe + warm + both experiments.
+`make test-all` runs probe + warm + the experiment run + the props-off control.
+
+The two properties under test are applied in `scripts/spark_common.py` and are
+**on by default on this branch**. Set `DEMO_S3A_CREATE_PROPS=0` (or
+`false`/`off`) in the environment to run without them — this reproduces the
+baseline configuration exactly (verified per run in
+`results/<label>/environment.txt`). Each run's `summary.txt` and
+`environment.txt` record which config was active.
 
 Exit code of a test run is the validator's verdict: 0 = table intact, 1 =
 corruption detected (see the `[PASS]/[FAIL]` block and
@@ -161,6 +228,7 @@ scripts/validate.py            post-run validation + summary
 scripts/run_test.sh            harness: setup -> N parallel writers -> validate
 scripts/probe_conditionals.sh  conditional-write enforcement probe
 results/<label>/               per-run logs, summaries (gitignored)
+results-digest/                committed summaries + environment reports per run
 ```
 
 ## Caveats

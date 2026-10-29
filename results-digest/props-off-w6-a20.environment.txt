@@ -1,0 +1,8 @@
+ENV spark_version = 4.2.0
+ENV hadoop_version = 3.5.0
+ENV scala_version = 2.13.18
+ENV java_version = 21.0.12.1
+ENV s3a_create_props_enabled = False
+ENV fs.s3a.create.conditional.enabled = true (default)
+ENV fs.s3a.create.performance = false (default)
+ENV logStore_s3a = io.delta.storage.S3SingleDriverLogStore (default)
