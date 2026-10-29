@@ -48,20 +48,36 @@ spark.delta.logStore.s3.impl = io.delta.storage.S3SingleDriverLogStore (default)
 
 ## Results
 
-Run: 6 writers x 20 appends x 10 rows, default configuration (conditional
-create enabled, default LogStore). See `results/default-w6-a20/summary.txt`
-and the machine-readable event stream in `results/default-w6-a20/writer-*.log`.
+Runs: 6 writers x 20 appends x 10 rows (120 acknowledged appends = 1200 rows
+expected per run). See `results/<label>/summary.txt` and the machine-readable
+event stream in `results/<label>/writer-*.log`.
 
-- All 120 appends reported **success** to their writers (0 exceptions, 0
-  retried-then-failed transactions).
-- Validation **FAILED**: the rows of one acknowledged append were missing from
-  the table; `_delta_log` contained 120 commit files instead of 121.
-- Root cause, reconstructed from driver logs and object eTags: **two drivers
-  committed the same version 10**. Writer 3's `...10.json` (txnId `9ea9295e`)
-  was later overwritten by writer 4's `...10.json` (txnId `dc5b139a`); the
-  surviving file's content is writer 4's. Both drivers logged
-  `Committed delta #10` and proceeded. The losing driver's data files remain
-  in S3 as unreferenced orphans.
+| Run | Config | Verdict | Silently lost appends | Commit files (expected 121) |
+|---|---|---|---|---|
+| default-w6-a20 | default (conditional create ON) | FAIL | 1 | 120 |
+| conditional-off-w6-a20 | `fs.s3a.create.conditional.enabled=false` | FAIL | 1 | 120 |
+| default-w6-a20-r2 | default | FAIL | 3 | 118 |
+| default-w6-a20-r3 | default | PASS | 0 | 121 |
+
+Key properties of the failure:
+
+- **Silent.** Across all runs: 480 appends reported success to their writers,
+  0 exceptions, 0 failed transactions — yet 5 of those appends' rows were
+  permanently missing from the table.
+- **Timing-dependent.** r3 passed cleanly; the race needs two drivers
+  committing the same version within a narrow window. A passing test run
+  proves nothing.
+- **Independent of the conditional-create flag.** The control run with
+  `fs.s3a.create.conditional.enabled=false` failed identically, because the
+  flag never touches the commit path (rename).
+
+Root cause, reconstructed from driver logs and object eTags on run
+`default-w6-a20`: **two drivers committed the same version 10**. Writer 3's
+`...10.json` (txnId `9ea9295e`) was later overwritten by writer 4's
+`...10.json` (txnId `dc5b139a`) — the surviving file's content is writer 4's,
+and writer 3's own later snapshots show the object's eTag changed underneath
+it. Both drivers logged `Committed delta #10` and proceeded. The losing
+driver's data files remain in S3 as unreferenced orphans (VACUUM bait).
 
 ### Why conditional writes did not help
 
