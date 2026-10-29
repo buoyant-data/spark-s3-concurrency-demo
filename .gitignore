@@ -1,0 +1,6 @@
+# Spark distribution (downloaded per README setup) and run artifacts
+tools/
+results/
+__pycache__/
+*.pyc
+.venv/
