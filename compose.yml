@@ -1,0 +1,45 @@
+# LocalStack S3 for the Spark 4.2 + Delta Lake multi-writer concurrency demo.
+#
+# The whole experiment hinges on LocalStack actually enforcing S3 conditional
+# writes (If-None-Match on PutObject / CompleteMultipartUpload). LocalStack
+# has implemented them since v3.7 (localstack/localstack#11402, Aug 2024);
+# a later race in precondition handling was fixed in Oct 2025
+# (localstack/localstack#13299, shipped in the 4.11 line).
+#
+# Pinning note: the year-versioned images (localstack/localstack:2026.x)
+# require a LOCALSTACK_AUTH_TOKEN license even for S3-only usage, so we pin
+# the newest release of the freely usable 4.x line. `make probe` verifies
+# enforcement empirically before any result is trusted — if you change this
+# image, re-run the probe.
+services:
+  localstack:
+    image: localstack/localstack:4.11.1
+    container_name: spark42-s3-demo-localstack
+    ports:
+      - "4566:4566"
+    environment:
+      SERVICES: s3
+      DEBUG: 0
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:4566/_localstack/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  bucket-init:
+    image: localstack/localstack:4.11.1
+    container_name: spark42-s3-demo-bucket-init
+    depends_on:
+      localstack:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - >
+        awslocal --endpoint-url=http://localstack:4566 s3 mb s3://delta-concurrency-demo
+        && awslocal --endpoint-url=http://localstack:4566 s3 ls
+    restart: "no"
