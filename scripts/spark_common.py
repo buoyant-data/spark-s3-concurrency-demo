@@ -17,6 +17,33 @@ LOCALSTACK_ENDPOINT = os.environ.get("DEMO_S3_ENDPOINT", "http://localhost:4566"
 #   io.delta:delta-spark_4.2_2.13:4.4.1   (Delta Lake 4.4.1 built for Spark 4.2)
 #   org.apache.hadoop:hadoop-aws:3.5.0    (brings HADOOP-19256 conditional create)
 
+# --- S3A create() properties under test -------------------------------------
+# Controlled experiment (follow-up to the baseline runs): do these two
+# hadoop-aws 3.5.0 properties change the multi-driver commit-safety outcome?
+#
+#   fs.s3a.create.conditional.enabled=true
+#       Gates S3A's If-None-Match conditional create (HADOOP-19256). Already
+#       the hadoop-aws 3.5.0 default; set explicitly so the experiment is
+#       intentional and self-documenting.
+#   fs.s3a.create.performance=true
+#       Default false. Skips the overwrite exists() pre-check and relies on
+#       S3 conditional create, so the atomicity check happens at completion
+#       (the write itself is the check), eliminating the probe-then-write
+#       race window for create() calls.
+#
+# Hypothesis under test: the baseline failure is on the rename() commit path,
+# which NEITHER property touches (S3A rename is copy+delete; its destination
+# check is not atomic with the copy) — so these properties are expected to
+# have no effect on commit safety. This experiment verifies that empirically.
+#
+# Toggle: DEMO_S3A_CREATE_PROPS=0 (or false/off) runs WITHOUT both
+# properties, reproducing the baseline configuration exactly.
+S3A_CREATE_PROPS_ENABLED = os.environ.get("DEMO_S3A_CREATE_PROPS", "1").lower() not in (
+    "0",
+    "false",
+    "off",
+)
+
 
 def build_spark(app_name: str, extra_conf: dict | None = None) -> SparkSession:
     builder = (
@@ -47,6 +74,14 @@ def build_spark(app_name: str, extra_conf: dict | None = None) -> SparkSession:
         .config("spark.hadoop.fs.s3a.fast.upload.buffer", "array")
         # Retry settings left at hadoop-aws 3.5.0 defaults.
     )
+    if S3A_CREATE_PROPS_ENABLED:
+        # The two properties under test (see the block at module level). Set
+        # here in the builder so they reach every driver/executor Hadoop
+        # Configuration in this demo regardless of --conf passthrough.
+        builder = (
+            builder.config("spark.hadoop.fs.s3a.create.conditional.enabled", "true")
+            .config("spark.hadoop.fs.s3a.create.performance", "true")
+        )
     for k, v in (extra_conf or {}).items():
         builder = builder.config(k, v)
     return builder.getOrCreate()
@@ -59,6 +94,7 @@ def environment_report(spark: SparkSession) -> dict:
     hadoop_version = jvm.org.apache.hadoop.util.VersionInfo.getVersion()
     conf = sc._jsc.hadoopConfiguration()
     conditional_create = conf.get("fs.s3a.create.conditional.enabled") or "true (default)"
+    create_performance = conf.get("fs.s3a.create.performance") or "false (default)"
     logstore_provider = spark.conf.get("spark.delta.logStore.s3a.impl", None)
     if logstore_provider is None:
         # LogStore falls back through spark.delta.logStore.class then the
@@ -69,6 +105,8 @@ def environment_report(spark: SparkSession) -> dict:
         "hadoop_version": hadoop_version,
         "scala_version": jvm.scala.util.Properties.versionNumberString(),
         "java_version": jvm.java.lang.System.getProperty("java.version"),
+        "s3a_create_props_enabled": S3A_CREATE_PROPS_ENABLED,
         "fs.s3a.create.conditional.enabled": conditional_create,
+        "fs.s3a.create.performance": create_performance,
         "logStore_s3a": logstore_provider,
     }

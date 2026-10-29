@@ -73,6 +73,7 @@ sed -n '/================ VALIDATION/,$p' "$RUN_DIR/validate.log"
 {
   echo "run: $LABEL"
   echo "writers: $WRITERS  appends_per_writer: $APPENDS  rows_per_append: $ROWS"
+  echo "s3a_create_props (DEMO_S3A_CREATE_PROPS): ${DEMO_S3A_CREATE_PROPS:-1 (default on)}"
   echo "extra_spark_conf: ${EXTRA_CONFS[*]:-<none>}"
   echo "writer_exit: ${writer_rcs[*]}"
   echo "validation_exit: $validation_rc"
