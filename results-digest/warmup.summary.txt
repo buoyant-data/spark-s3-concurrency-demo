@@ -1,0 +1,15 @@
+run: warmup
+writers: 1  appends_per_writer: 1  rows_per_append: 1
+extra_spark_conf: <none>
+writer_exit: writer-0 rc=0
+validation_exit: 0
+--- conflict telemetry (counts across all writer driver logs) ---
+  RemoteFileChangedException: 0
+  FileAlreadyExistsException: 0
+  ConcurrentWriteException: 0
+  ConcurrentAppendException: 0
+  delta.commit.allAttempts: 0
+  PreconditionFailed: 0
+--- append outcomes ---
+  append_ok: 1
+  append_failed: 0
