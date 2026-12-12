@@ -16,7 +16,7 @@ services:
     image: localstack/localstack:4.11.1
     container_name: spark42-s3-demo-localstack
     ports:
-      - "4566:4566"
+      - "${LOCALSTACK_PORT:-4566}:4566"
     environment:
       SERVICES: s3
       DEBUG: 0

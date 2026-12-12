@@ -24,7 +24,7 @@ rm -rf "$RUN_DIR"
 mkdir -p "$RUN_DIR"
 
 SPARK_SUBMIT="$SPARK_HOME/bin/spark-submit"
-PACKAGES="io.delta:delta-spark_4.2_2.13:4.4.1,org.apache.hadoop:hadoop-aws:3.5.0"
+PACKAGES="io.delta:delta-spark_4.2_2.13:4.5.0,org.apache.hadoop:hadoop-aws:3.5.0"
 
 submit() { # submit <app.py> <logfile> [extra args...]
   local app="$1" log="$2"; shift 2

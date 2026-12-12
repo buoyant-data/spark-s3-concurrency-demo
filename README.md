@@ -6,7 +6,7 @@ table on S3 safe by default** — i.e. that HADOOP-19256 (S3A native S3
 conditional writes, `If-None-Match: *`) removes the need for the
 DynamoDB-backed LogStore.
 
-**Verdict: the claim does not hold.** With the default configuration, two
+**Verdict on Delta 4.4.1: the claim does not hold.** Revalidated on Delta 4.5.0, which changes the default S3 commit path; see the update section below. With the default configuration, two
 concurrent drivers can both "successfully" commit the same delta version; one
 commit file is silently overwritten and its data is permanently lost. The
 default `S3SingleDriverLogStore` commits via temp-file + `rename()`, and S3A's
@@ -22,12 +22,65 @@ failure signature. Neither property touches the rename path, so the race is
 unchanged. A "no effect" result confirms the safe options remain the
 DynamoDB LogStore, PR #7827's `S3LogStore`, or catalog-coordinated commits.
 
+## Update: Delta Lake 4.5.0 revalidation (current verdict)
+
+Delta Lake 4.5.0 adds native S3 conditional writes
+([delta-io/delta#7827](https://github.com/delta-io/delta/pull/7827),
+[#8127](https://github.com/delta-io/delta/pull/8127)). On a Hadoop 3.4.2+ runtime
+with matching `hadoop-aws` (Spark 4.2 qualifies), Delta selects put-if-absent
+commits automatically, with no DynamoDB and no LogStore override. This branch is
+pinned to `io.delta:delta-spark_4.2_2.13:4.5.0` with `hadoop-aws:3.5.0`.
+
+The 4.4.1 conclusion above no longer applies to the default configuration.
+With 4.5.0, the default `s3a://` store resolves to
+`io.delta.storage.S3LogStore`, and the writer logs show it:
+
+```
+DelegatingLogStore: LogStore LogStoreAdapter(io.delta.storage.S3LogStore) is used for scheme s3a
+```
+
+With `fs.s3a.create.conditional.enabled=false`, Delta 4.5.0 silently falls back
+to `S3SingleDriverLogStore` and no error is raised. The `environment.txt`
+`logStore_s3a` line reports the `LogStoreAdaptor` wrapper; the writer log line
+above is the authoritative record of the store in use.
+
+Results (LocalStack 4.11.1, `make probe` passed before every run, 6 writers x
+20 appends x 10 rows, 1200 rows expected per run). Digests are in
+`results-digest/d45-*`.
+
+| Run | Config | Verdict | Rows | Commit files (expected 121) | Silently lost appends |
+|---|---|---|---|---|---|
+| d45-create-perf-w6-a20-r1 | default (both create properties ON) | PASS | 1200 | 121 | 0 |
+| d45-create-perf-w6-a20-r2 | default (both create properties ON) | PASS | 1200 | 121 | 0 |
+| d45-create-perf-w6-a20-r3 | default (both create properties ON) | PASS | 1200 | 121 | 0 |
+| d45-props-off-w6-a20-r1 | control, both create properties OFF | PASS | 1200 | 121 | 0 |
+| d45-props-off-w6-a20-r2 | control, both create properties OFF | PASS | 1200 | 121 | 0 |
+| d45-conditional-off-w6-a20-r1 | `fs.s3a.create.conditional.enabled=false` | FAIL | 1180 | 119 | 2 (20 rows) |
+
+Reading the results:
+
+- Five of five runs with native conditional writes active passed. Every writer
+  logged `S3LogStore`, with no commit gaps, duplicates, or leftover temp files.
+- The conditional-off control failed with the same silent-loss signature as the
+  4.4.1 baseline: writers reported 120 of 120 appends successful, with zero
+  exceptions, and the table is missing two of them.
+- The 4.4.1 baseline failed in 3 of 4 runs and the 4.4.1 experiment in 2 of 4.
+  Five consecutive passes is meaningful but small-sample. A single pass proves
+  little on its own; the control shows the harness still detects the race when
+  conditional writes are disabled.
+- Per the Delta 4.5.0 release notes, the native path commits with a conditional
+  put rather than temp-file + rename. This branch has not verified that at the
+  code level, so treat the mechanism as the release notes' claim.
+
+Still to do before production architecture decisions: re-run against real AWS
+S3. LocalStack is not AWS.
+
 ## Dependency matrix (pinned and verified at runtime)
 
 | Component | Version | Why |
 |---|---|---|
 | Spark | 4.2.0 (docker `apache/spark:4.2.0-scala2.13-java21-python3-ubuntu`) | Latest 4.2.x docker image; no 4.2.1 image published |
-| delta-spark (Maven) | `io.delta:delta-spark_4.2_2.13:4.4.1` | Delta publishes per-Spark-version artifacts; `_4.2_2.13` is the Spark 4.2 build. Latest 4.x |
+| delta-spark (Maven) | `io.delta:delta-spark_4.2_2.13:4.5.0` | Delta publishes per-Spark-version artifacts; `_4.2_2.13` is the Spark 4.2 build. Native S3 conditional writes (4.5.0+). The 4.4.1 results below used `4.4.1` |
 | hadoop-aws (Maven) | `org.apache.hadoop:hadoop-aws:3.5.0` | Matches Spark 4.2's Hadoop (SPARK-55657); contains HADOOP-19256 |
 | LocalStack | `localstack/localstack:4.11.1` | Enforces S3 conditional writes (verified by `make probe`). The 2026.x images require a license token |
 | Java | 21 | Spark 4.2 requires Java 17/21 |
@@ -204,6 +257,14 @@ make down      # tear down
 
 `make test-all` runs probe + warm + the experiment run + the props-off control.
 
+Environment overrides used for the Delta 4.5.0 runs:
+
+- `LOCALSTACK_PORT` (default `4566`) sets the host port for LocalStack. Set it
+  if another LocalStack already holds 4566.
+- `DEMO_S3_ENDPOINT` must match the port, e.g. `http://localhost:14566`.
+- `SPARK_HOME` points at a Spark 4.2 distribution when `tools/` is not present
+  in this worktree.
+
 The two properties under test are applied in `scripts/spark_common.py` and are
 **on by default on this branch**. Set `DEMO_S3A_CREATE_PROPS=0` (or
 `false`/`off`) in the environment to run without them — this reproduces the
@@ -233,7 +294,7 @@ results-digest/                committed summaries + environment reports per run
 
 ## Caveats
 
-- Tested against LocalStack, not real AWS S3. The probe verifies LocalStack
+- Tested against LocalStack, not real AWS S3. The 4.5.0 runs were executed after the port parameterisation (`LOCALSTACK_PORT`, default 4566). The probe verifies LocalStack
   enforces `If-None-Match` semantics, and the failure we observe is on the
   S3A **rename** path, whose (lack of) atomicity is a client-side property —
   real S3 would behave the same. We still recommend re-running against real

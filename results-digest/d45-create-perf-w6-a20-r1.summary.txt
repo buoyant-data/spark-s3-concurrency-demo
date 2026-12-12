@@ -1,0 +1,16 @@
+run: d45-create-perf-w6-a20-r1
+writers: 6  appends_per_writer: 20  rows_per_append: 10
+s3a_create_props (DEMO_S3A_CREATE_PROPS): 1 (default on)
+extra_spark_conf: <none>
+writer_exit: writer-0 rc=0 writer-1 rc=0 writer-2 rc=0 writer-3 rc=0 writer-4 rc=0 writer-5 rc=0
+validation_exit: 0
+--- conflict telemetry (counts across all writer driver logs) ---
+  RemoteFileChangedException: 0
+  FileAlreadyExistsException: 0
+  ConcurrentWriteException: 0
+  ConcurrentAppendException: 0
+  delta.commit.allAttempts: 0
+  PreconditionFailed: 0
+--- append outcomes ---
+  append_ok: 120
+  append_failed: 0
